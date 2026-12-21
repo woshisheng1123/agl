@@ -26,6 +26,7 @@ pub fn builtin(id: &str) -> Option<&'static str> {
         "omp" => include_str!("../../assets/agent-icons/omp.svg"),
         "cursor" => include_str!("../../assets/agent-icons/cursor.svg"),
         "pi" => include_str!("../../assets/agent-icons/pi.svg"),
+        "codebuddy" => include_str!("../../assets/agent-icons/codebuddy.svg"),
         _ => return None,
     })
 }

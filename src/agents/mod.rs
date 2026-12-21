@@ -153,6 +153,7 @@ pub fn registry(cfg: &Config) -> Vec<AgentDef> {
         def("omp", "OMP", Acp, &["omp"], &["acp"], &[]),
         def("cursor", "Cursor Agent", Cursor, &["cursor-agent"], &[], &[]),
         def("pi", "Pi", Pi, &["pi"], &[], &[]),
+        def("codebuddy", "CodeBuddy Code", Acp, &["codebuddy"], &["--acp"], &[]),
     ];
     for c in &cfg.custom_agents {
         let protocol = match c.protocol.as_str() {
@@ -203,6 +204,38 @@ pub fn find_binary(d: &AgentDef) -> Option<PathBuf> {
                 if let Some(p) = bundled_codex(&root.join(app).join("Contents/Resources")) {
                     return Some(p);
                 }
+            }
+        }
+    }
+    // CodeBuddy CLI bundled inside WorkBuddy's managed Node directory.
+    if d.id == "codebuddy" {
+        if let Some(p) = bundled_workbuddy_codebuddy() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Find `codebuddy` installed under `~/.workbuddy/binaries/node/versions/*`.
+fn bundled_workbuddy_codebuddy() -> Option<PathBuf> {
+    let versions_dir = dirs::home_dir()?.join(".workbuddy").join("binaries").join("node").join("versions");
+    let mut dirs_found: Vec<PathBuf> = std::fs::read_dir(versions_dir)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs_found.sort();
+    dirs_found.reverse();
+    let names: &[&str] = if cfg!(windows) {
+        &["codebuddy.cmd", "codebuddy"]
+    } else {
+        &["codebuddy"]
+    };
+    for dir in dirs_found {
+        for name in names {
+            let p = dir.join(name);
+            if p.is_file() {
+                return Some(p);
             }
         }
     }

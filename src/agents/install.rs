@@ -149,6 +149,12 @@ fn meta(id: &str) -> Meta {
             latest: Some(Npm),
             ..Meta::default()
         },
+        "codebuddy" => Meta {
+            package: Some("@tencent-ai/codebuddy-code"),
+            guide: Some("https://www.codebuddy.ai/docs/cli/overview"),
+            latest: Some(Npm),
+            ..Meta::default()
+        },
         _ => Meta::default(),
     }
 }
