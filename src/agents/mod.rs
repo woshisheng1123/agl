@@ -216,30 +216,105 @@ pub fn find_binary(d: &AgentDef) -> Option<PathBuf> {
     None
 }
 
-/// Find `codebuddy` installed under `~/.workbuddy/binaries/node/versions/*`.
-fn bundled_workbuddy_codebuddy() -> Option<PathBuf> {
-    let versions_dir = dirs::home_dir()?.join(".workbuddy").join("binaries").join("node").join("versions");
-    let mut dirs_found: Vec<PathBuf> = std::fs::read_dir(versions_dir)
-        .ok()?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.is_dir())
-        .collect();
-    dirs_found.sort();
-    dirs_found.reverse();
-    let names: &[&str] = if cfg!(windows) {
-        &["codebuddy.cmd", "codebuddy"]
-    } else {
-        &["codebuddy"]
-    };
-    for dir in dirs_found {
-        for name in names {
-            let p = dir.join(name);
-            if p.is_file() {
-                return Some(p);
+/// Collect WorkBuddy's managed Node version directories under `versions_dir`,
+/// prioritizing `current` (whether symlinked directory or text pointer file)
+/// followed by all other version directories in reverse-sorted order.
+fn workbuddy_node_version_dirs(versions_dir: &Path) -> Vec<PathBuf> {
+    let mut dirs_found: Vec<PathBuf> = Vec::new();
+    let current = versions_dir.join("current");
+    if current.is_dir() {
+        dirs_found.push(current);
+    } else if current.is_file() {
+        if let Ok(ver) = std::fs::read_to_string(&current) {
+            let pointed = versions_dir.join(ver.trim());
+            if pointed.is_dir() {
+                dirs_found.push(pointed);
             }
         }
     }
+    if let Ok(entries) = std::fs::read_dir(versions_dir) {
+        let mut rest: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_dir() && !dirs_found.contains(p))
+            .collect();
+        rest.sort();
+        rest.reverse();
+        dirs_found.extend(rest);
+    }
+    dirs_found
+}
+
+/// Find `codebuddy` bundled inside WorkBuddy's managed Node directory
+/// (`~/.workbuddy` or `~/.workbuddy-ai`) or desktop app bundle.
+fn bundled_workbuddy_codebuddy() -> Option<PathBuf> {
+    let home = dirs::home_dir()?;
+    let names: &[&str] = if cfg!(windows) {
+        &["codebuddy.cmd", "codebuddy.exe", "codebuddy"]
+    } else {
+        &["codebuddy"]
+    };
+
+    for base in [".workbuddy", ".workbuddy-ai"] {
+        let versions_dir = home.join(base).join("binaries").join("node").join("versions");
+        for dir in workbuddy_node_version_dirs(&versions_dir) {
+            for sub in [dir.join("bin"), dir] {
+                for name in names {
+                    let p = sub.join(name);
+                    if p.is_file() {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        for root in [PathBuf::from("/Applications"), home.join("Applications"), home.join("Desktop")] {
+            for app in ["WorkBuddy AI.app", "WorkBuddy.app"] {
+                let p = root.join(app).join("Contents/Resources/app.asar.unpacked/cli/bin/codebuddy");
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let programs = PathBuf::from(local).join("Programs");
+            for app in ["WorkBuddy AI", "WorkBuddy"] {
+                let cli_bin = programs.join(app).join("resources/app.asar.unpacked/cli/bin");
+                for name in names {
+                    let p = cli_bin.join(name);
+                    if p.is_file() {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
+
     None
+}
+
+/// Companion Node bin directories managed by WorkBuddy (`~/.workbuddy` / `~/.workbuddy-ai`),
+/// so `#!/usr/bin/env node` inside `codebuddy` works even when launched from a GUI app.
+fn workbuddy_node_dirs() -> Vec<PathBuf> {
+    let Some(home) = dirs::home_dir() else { return Vec::new() };
+    let mut out = Vec::new();
+    for base in [".workbuddy", ".workbuddy-ai"] {
+        let versions_dir = home.join(base).join("binaries").join("node").join("versions");
+        for dir in workbuddy_node_version_dirs(&versions_dir) {
+            for cand in [dir.join("bin"), dir] {
+                if cand.is_dir() && !out.contains(&cand) {
+                    out.push(cand);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The Codex CLI inside a desktop app's `Contents/Resources`: the
@@ -258,9 +333,11 @@ fn bundled_codex(resources: &Path) -> Option<PathBuf> {
 }
 
 /// Directories a bundled agent expects on its PATH (the app's `codex-path`,
-/// which holds the `rg` Codex searches with).
+/// which holds the `rg` Codex searches with; or WorkBuddy's managed Node
+/// directory so `codebuddy`'s `#!/usr/bin/env node` resolves in GUI launches).
 fn bundled_path_dirs(bin: &Path) -> Vec<PathBuf> {
-    bin.ancestors()
+    let mut dirs: Vec<PathBuf> = bin
+        .ancestors()
         .find(|a| a.join("codex-package.json").is_file())
         .map(|pkg| {
             let dir = std::fs::read(pkg.join("codex-package.json"))
@@ -272,7 +349,27 @@ fn bundled_path_dirs(bin: &Path) -> Vec<PathBuf> {
         })
         .filter(|d| d.is_dir())
         .into_iter()
-        .collect()
+        .collect();
+
+    let is_codebuddy = bin
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("codebuddy"));
+    if is_codebuddy {
+        if let Some(parent) = bin.parent() {
+            let p = parent.to_path_buf();
+            if p.is_dir() && !dirs.contains(&p) {
+                dirs.push(p);
+            }
+        }
+        for d in workbuddy_node_dirs() {
+            if !dirs.contains(&d) {
+                dirs.push(d);
+            }
+        }
+    }
+
+    dirs
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
